@@ -501,8 +501,11 @@ def collect_openai_endpoint_snapshot(
 
 def _decision_key(rec: dict[str, Any]) -> Any:
     """Canonical decision label for single-step flip detection."""
-    if rec.get("predicted_letter") is not None:
-        return ("letter", str(rec["predicted_letter"]))
+    letter = rec.get("predicted_letter")
+    if letter is None:
+        letter = rec.get("predicted_choice")
+    if letter is not None:
+        return ("letter", str(letter))
     if rec.get("top_token_id") is not None:
         return ("token_id", int(rec["top_token_id"]))
     if rec.get("top_token") is not None:
@@ -514,6 +517,8 @@ def _extract_correctness(rec: dict[str, Any]) -> bool | None:
     if rec.get("correct") is not None:
         return bool(rec["correct"])
     pred = rec.get("predicted_letter")
+    if pred is None:
+        pred = rec.get("predicted_choice")
     ans = rec.get("answer_letter")
     if pred is not None and ans is not None:
         return str(pred) == str(ans)

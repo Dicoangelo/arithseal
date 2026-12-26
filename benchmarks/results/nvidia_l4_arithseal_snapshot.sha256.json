@@ -1,0 +1,8 @@
+{
+  "file": "nvidia_cuda_arithseal_snapshot.json",
+  "bytes": 1832665,
+  "sha256": "1ee5cd6b7f9049857038a7496c3c61004ce7d9b510b3a585b75e0471021bca99",
+  "public_key_hex": "e875b0c1e52005d29484c4186def14fcccbcb100dd6188e477d947d6a6db629c",
+  "ed25519_sig_over_sha256_hex": "f5c612285c349f4ecd7317cd19b5eaaafe7cbcd926ac2d7c91f9b9b6663521c3dc4fe3eae662ffa37670cceb40be37cfd91bd9fc70e16a708dfa2a6532a33d0c",
+  "gpu_name": "NVIDIA L4"
+}

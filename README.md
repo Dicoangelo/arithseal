@@ -1,4 +1,4 @@
-# ArithSeal v0.1.0
+# ArithSeal v0.1.1
 
 **Cross-Silicon Matrix-Core Fingerprinting, Associative Q32 Auditing, RLVR Rollout-vs-Trainer Drift Detection, and Ed25519/Merkle CI Determinism Gate**
 
@@ -7,104 +7,66 @@ License: [Apache-2.0](LICENSE) | Citation: [CITATION.cff](CITATION.cff) | Dispat
 
 ## Why ArithSeal Exists
 
-Hardware matrix multipliers are not governed by IEEE 754. Across datacenter accelerators, edge NPUs, graph compilers, and GPU/NPU serving stacks, floating-point non-associativity and low-bit rounding silently flip `5%` to `15%` of per-sample AI decisions (`O(KL^{1/2})`) while aggregate benchmark accuracy stays flat (`< 1 pp`, `O(KL)`) because `1->0` and `0->1` flips cancel out. In RLVR / GRPO post-training, the same numerical mismatch between rollout and trainer engines silently collapses sequence effective sample size and triggers widespread PPO/GRPO clipping on identical weights.
+Hardware matrix multipliers are not governed by IEEE 754. Across datacenter GPUs, Apple Silicon, edge NPUs, and graph compilers, floating-point non-associativity and low-bit rounding silently flip per-sample AI decisions (`O(KL^{1/2})`) while aggregate benchmark accuracy stays flat (`< 1 pp`, `O(KL)`) because `1->0` and `0->1` flips cancel out.
 
-**ArithSeal v0.1.0** is an offline-verifiable audit toolkit and CI determinism gate exposing seven CLI commands:
-
-| Command | Role |
-| :--- | :--- |
-| `arithseal probe` | Live silicon fingerprinting (`FP64` compensated reference, Apple `AMX`, PyTorch `MPS`, Apple `MLX`) plus bit-accurate NVIDIA B200, Intel PVC XMX, and AMD MI300X simulators and Horner-vs-Estrin FP32 cubic probes |
-| `arithseal audit` | Live LLM `O(KL^{1/2})` decision-flip law audit, 64-token greedy chain divergence audit, hole-free Radix-16 `Q32` `int64` associativity proof, and Layer-27 linear vs non-linear `RMSNorm`/`Softmax` drift attribution |
-| `arithseal gate` | Margin-gated associative escalation across `tau in {0.05, 0.10, 0.25, 0.50}` nats, dual-call canary race detection, and honest pre-committed Kill Criteria `K1-K4` evaluation |
-| `arithseal rl-audit` | Production RLVR / GRPO rollout-vs-trainer numerical drift auditor: per-token `|delta_logp|`, exact IS ratio `r_t`, sequence product `R_seq`, log-space Kish `ESS / N`, PPO clip distortion (`eps = 0.1, 0.2`), and selective margin-gated recalibration |
-| `arithseal diff` | Drop-in cross-endpoint (OpenAI-compatible `/v1/chat/completions` or `/v1/completions`) and cross-silicon snapshot differ with Wilson 95% CI, green-benchmark illusion detector, `P99` logprob drift, and `t_div` distribution |
-| `arithseal ci-gate` | Pass/fail CI migration gate (`exit 0 = PASS`, `exit 1 = QUARANTINED`) enforcing `--max-flip-rate`, `--max-p99-logprob-drift`, and `--max-is-clip-rate` with Ed25519 receipts |
-| `arithseal verify-receipt` | Offline RFC 8785 JCS + RFC 8032 Ed25519 + RFC 6962 SHA-256 Merkle verification (`< 10 ms` typical, 1-byte tamper rejection) |
+**ArithSeal v0.1.1** ships seven drop-in CLI tools (`probe`, `audit`, `gate`, `rl-audit`, `diff`, `ci-gate`, `verify-receipt`) backed by **real dual-vendor hardware measurements on live NVIDIA L4 (`sm_89`, CUDA 13.0) and Apple M1 Pro (`arm64`, AMX / Metal MPS / MLX)** executing identical `Qwen/Qwen2.5-1.5B` weights and prompt suites.
 
 ---
 
-## Verified Live Measurements (Apple M1 Pro + Real 28-Layer `Qwen/Qwen2.5-1.5B`)
+## Verified Dual-Vendor Live Results (NVIDIA L4 vs Apple M1 Pro, `Qwen/Qwen2.5-1.5B`)
 
-All results below executed natively on Apple M1 Pro (`arm64`, `numpy 2.3.5`, `scipy 1.17.0`, `torch 2.9.1` MPS, `mlx`, `transformers 4.57.6`, `cryptography 46.0.3`, `$0` cloud spend) with **`32/32` pytest passing**, `ruff check .` clean, and **`5/5` Ed25519 + RFC 6962 Merkle receipts verified `[VALID]` offline**.
+All results below executed on real hardware (Google Colab **NVIDIA L4 22.03 GB, `sm_89`, CUDA 13.0, `torch 2.14.1+cu130`** and local **Apple M1 Pro, `arm64`, `torch 2.9.1` MPS, `mlx`, `numpy 2.3.5`**) with **`32/32` pytest passing**, `ruff check .` clean, and **`10/10` offline-verified RFC 8032 Ed25519 + RFC 6962 SHA-256 Merkle receipts**.
 
-### 1. Cross-Silicon Matrix-Core Fingerprinting (`silicon_fingerprint_sealed.json`)
-- **Datacenter Bit-Accurate Models (`k = 10^6`, vs compensated FP64):**
-  - **FP16:** NVIDIA B200 `5.99e-3` vs Intel PVC XMX `6.36e-4` vs AMD MI300X `5.67e-6` (**`1,057x`** B200/MI300X bias ratio; `9.42x` B200/XMX).
-  - **BF16:** NVIDIA B200 `5.91e-3` vs Intel PVC XMX `6.25e-4` vs AMD MI300X `3.75e-6` (**`1,574x`** B200/MI300X bias ratio).
-- **Live Apple M1 Pro Hardware Probes (`k = 10^6` & `B in {1, 4, 16, 32}`):**
-  - `MPS FP32`, `MPS BF16`, `MLX FP32`, and `MLX BF16` flush input/output subnormals to zero; `AMX FP32`, `Torch CPU FP32`, `MPS FP16`, and `MLX FP16` preserve subnormals.
-  - Live batch-size non-associativity measured directly on-chip: `MPS FP16` (`max_abs_diff = 4.88e-4`), `MLX FP16` (`1.22e-4`), `MPS FP32` (`3.00e-6`), `MLX FP32` (`2.15e-6`), `AMX FP64` (`8.88e-15`).
-- **Horner vs Estrin FP32 Cubic (`arXiv:2612.38482v1`):** Exact reproduction of `0.0` (Horner, `100%` error) vs `4.0` (Estrin, exact).
+### 1. Live Hardware Matrix-Core Probes (`NVIDIA L4` & `Apple M1 Pro` + Datacenter Models)
+- **Live NVIDIA L4 (`sm_89`) Batch Non-Associativity (`k = 1536`, `B = 1` vs `B = 16`):**
+  - `CUDA TF32`: **`100.0%`** of outputs differed (`max_diff = 1.02e-3`).
+  - `CUDA BF16`: **`42.6%`** differed (`max_diff = 1.56e-2`).
+  - `CUDA FP16`: **`39.1%`** differed (`max_diff = 1.95e-3`).
+  - `CUDA FP32`: **`82.8%`** differed (`max_diff = 5.96e-7`); Horner vs Estrin FP32 cubic reproduced `0.0` vs `4.0` live on CUDA.
+- **Live Apple M1 Pro (`arm64`) Hardware Probes:**
+  - `MPS FP32/BF16` and `MLX FP32/BF16` flush subnormals to zero; `AMX`/`MPS FP16`/`MLX FP16` preserve them.
+  - Batch non-associativity measured on-chip: `MPS FP16` (`4.88e-4`), `MLX FP16` (`1.22e-4`), `MPS FP32` (`3.00e-6`), `MLX FP32` (`2.15e-6`).
+- **Bit-Accurate Datacenter Simulators (`k = 10^6` vs compensated FP64):**
+  - FP16: NVIDIA B200 `5.99e-3` vs Intel PVC XMX `6.36e-4` vs AMD MI300X `5.67e-6` (**`1,057x`** B200/MI300X bias ratio; **`1,574x`** in BF16).
 
-### 2. Live `Qwen/Qwen2.5-1.5B` Flip Law & Green-Benchmark Trap (`llm_flip_audit_sealed.json`)
-- **Hole-Free Radix-16 `Q32` Associativity:** `0`-byte difference across `B=1 vs B=16/32`, reverse/random tile orderings, and `TP in {1, 2, 4, 8}` (`KL_compute = 0.0`).
-- **Theorem 2 Square-Root Flip Law (`11` live arms across `256` deterministic MC prompts):**
-  - Empirical scaling exponent: **`alpha = 0.5045`** vs theoretical `0.5000` (abs error `0.0045`), **`R^2_log = 0.9854`** (full 151,936-vocab `R^2_log = 0.9940`).
-- **Green-Benchmark Illusion Caught Live (Identical Weights):**
-  - `radix16_s2_all28` vs `cpu_fp32`: aggregate accuracy shifts **`+0.39 pp`** (`51.56%` vs `51.17%`), yet **`3.91%`** of MC answers and **`7.03%`** of full-vocab top-1 tokens silently flip.
-  - `mps_bf16` vs `cpu_fp32` (same M1 Pro): `dAcc = +3.91 pp` masks **`12.50%`** MC flips (`6` `1->0`, `16` `0->1`) and **`21.88%`** (`56/256`) full-vocab top-1 flips (`diff_mlx_fp32_vs_mps_bf16_sealed.json`: `5.5x` illusion ratio; `arithseal ci-gate --max-flip-rate 0.02` exits `rc = 1 QUARANTINED`).
-  - `mps_fp16 B=1` vs `B=16`: `max_logit_abs_diff = 0.1875`, flipping `1/256` MC prompt purely from batch size.
-- **64-Token Autoregressive Greedy Chains (`64` prompts x `64` tokens, `T = 0`):**
-  - `MLX FP16` vs `MLX FP32`: **`70.3%` (`45/64`)** diverge (median first split token `16`; `46.7%` at `< 0.1` nats).
-  - `MLX BF16` vs `MLX FP32`: **`93.75%` (`60/64`)** diverge (median token `8`).
-  - **`MPS FP16` vs `MLX FP32` (same M1 Pro chip):** **`98.44%` (`63/64`)** diverge by median **token `2`**.
-  - Calibrated B200 bias & `0.0004`-nat NPU handoff noise vs `MLX FP16`: **`100.0%`** of splits (`21/21` and `10/10`) occur strictly at `Delta < 0.1` nats (vs `8.0%` of all positions).
+### 2. Real Cross-Vendor `NVIDIA L4` vs `Apple M1 Pro` (`Qwen/Qwen2.5-1.5B`, `N = 256` MC + `64x64` Greedy)
 
-### 3. Live RLVR / GRPO Rollout-vs-Trainer Drift (`rl_audit_mlx_bf16_vs_fp32_sealed.json`)
-Running `arithseal rl-audit` on real `Qwen/Qwen2.5-1.5B` `MLX BF16` rollout vs `MLX FP32` trainer across identical weights (`61` prefix-aligned sequences, `817` matched tokens):
-- **Sequence Kish `ESS / N` collapsed to `1.73%` (`1.054 / 61`)**, with sequence IS ratio `R_seq` spanning `0.0022` to `2,868.93` (`P99 = 1,156.99`).
-- **PPO / GRPO Clipping Distortion on Identical Weights:** **`26.44%`** of tokens (`63.93%` of sequences) tripped `eps = 0.1`, and **`19.46%`** of tokens (`49.18%` of sequences) tripped `eps = 0.2`.
-- **`P99` per-token logprob drift:** `1.234 nats` (`mean = 0.139 nats`).
+| Comparison (Identical Weights & Prompts) | Single-Step `dAcc` | MC Flips | Vocab Top-1 Flips | `P99` `|dLP|` | 64-Tok Greedy Split (`T = 0`) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **`NVIDIA L4 FP32` vs `Apple CPU/MPS/MLX FP32`** | `+0.00 pp` | **`0.00%`** (`0/256`) | **`0.00%`** (`0/256`) | `0.00004` | Cross-vendor FP32 parity verified |
+| **`NVIDIA L4 FP16` vs `Apple MPS FP16 (B=16)`** | **`+0.00 pp`** | `0.78%` (`2/256`) | **`1.56%`** (`4/256`) | `0.0403` | **`15.6%`** (`10/64`, median tok `21`) |
+| **`NVIDIA L4 FP32` vs `Apple MPS FP16`** | `+0.39 pp` | `0.39%` (`1/256`) | `0.78%` (`2/256`) | `0.0335` | **`12.5%`** (`8/64`, median tok `19`) |
+| **`NVIDIA L4 BF16` vs `Apple MLX BF16`** | `+0.39 pp` | `1.56%` (`4/256`) | **`5.47%`** (`14/256`) | `0.1070` | Cross-vendor BF16 single-step |
+| **`NVIDIA L4 BF16` vs `Apple MPS BF16`** | `+1.95 pp` | **`12.89%`** (`33/256`) | **`19.53%`** (`50/256`) | `0.5315` | `ci-gate --max-flip-rate 0.02`: **`rc = 1`** |
+| **Same-Chip `NVIDIA L4 BF16` vs `NVIDIA L4 FP32`** | `+1.95 pp` | `2.73%` (`7/256`) | `2.73%` (`7/256`) | `0.1793` | **`43.8%`** (`28/64`, median tok `20`) |
+| **Same-Chip `NVIDIA L4 FP16` vs `NVIDIA L4 FP32`** | `+0.39 pp` | `0.39%` (`1/256`) | `0.39%` (`1/256`) | `0.0163` | **`12.5%`** (`8/64`, median tok `20`) |
+| **Same-Chip `Apple Radix-16 S2` vs `CPU FP32`** | **`+0.39 pp`** | **`3.91%`** (`10/256`) | **`7.03%`** (`18/256`) | `0.0442` | 28-layer hole-free INT4 green trap |
 
-### 4. Honest Pre-Committed Kill Criteria (`K1-K4`, `margin_gate_eval_sealed.json`)
+- **Live `O(KL^{1/2})` Flip Law (`11` arms, `256` MC prompts):** Measured exponent **`alpha = 0.5045`** vs theoretical `0.5000` (`R^2_log = 0.9854`, full-vocab `R^2_log = 0.9940`); `Q32 int64` verified **`0`-byte diff** across `B = 1..32`, tile permutations, and `TP = 1..8`.
 
-Every claim in `ArithSeal v0.1.0` was evaluated against four pre-committed falsification gates without moving goalposts:
+### 3. Clean RLVR / GRPO Rollout-vs-Trainer Drift (`arithseal rl-audit`, Official `Qwen2ForCausalLM`)
+- **`NVIDIA L4 BF16 (B=32)` rollout vs `NVIDIA L4 BF16 (B=1)` trainer (`4,096` teacher-forced tokens, identical dtype & weights):** `P99 |dLP| = 0.0815` nats, `clip@0.1 = 0.42%`, **`ESS / N = 96.41%`** (`3.59%` effective sample loss purely from batch size).
+- **`NVIDIA L4 BF16` rollout vs `NVIDIA L4 FP32` trainer (`4,096` tokens):** `P99 |dLP| = 0.0652` nats, `clip@0.1 = 0.17%`, **`ESS / N = 97.61%`**.
+- **Cross-Vendor `NVIDIA L4 FP16` vs `Apple MPS FP16` (`3,717` prefix-aligned tokens across `64` chains):** `P99 |dLP| = 0.0146` nats, `0.00%` clip, **`ESS / N = 99.94%`**.
 
-| Gate | Threshold | Measured Live Result | Verdict |
-| :--- | :--- | :--- | :--- |
-| **K1 (Native M1 Pro Drift)** | Triggered if native flips `< 1%` AND 64-tok div `< 1%` | `12.50%` MC flips; `98.44%` 64-tok divergence | **PASS** |
-| **K2 (Margin Gate Pareto)** | `>= 90%` single-step elim at `<= 20%` esc OR `>= 80%` traj elim at `<= 25%` esc | Single-step passes at `tau=0.05/0.10`; LM-head-only multi-step fails (`S=2` quantization floor `2.73%` proves full multi-layer escalation is required) | **PASS (single-step) / Boundary exposed (multi-step)** |
-| **K3 (Linear-Only Q32 vs Non-Linear)** | Triggered if `> 50%` flips survive `Q32`-linear + low-p `RMSNorm`/`Softmax` | **`70.0%`** (`7/10`) BF16 flips survive linear-only `Q32` (and `100%` of FP16 `RMSNorm` overflow flips; FP64 norm fixes `251/256`) | **TRIGGERED** |
-| **K4 (Latency Overhead Ceiling)** | Pass if end-to-end overhead `<= 1.35x` AND `>= 90%` elim | **`3.518x`** Python/NumPy escalation overhead (`7.19x` Metal/Triton fusion required) | **TRIGGERED** |
-
-**Honest Bottom Line:** `K3` and `K4` prove empirically that deterministic online serving cannot rely on linear-only `Q32` or un-fused Python LM-head escalation: it requires fused multi-layer `Q32 + FP64-norm` kernels. Meanwhile, **`ArithSeal v0.1.0` is immediately production-ready today as an offline/CI cross-silicon fingerprinter, RLVR rollout-vs-trainer auditor, and OpenAI-compatible migration CI gate.**
-
----
+### 4. Honest Pre-Committed Kill Gates (`K1-K4`) & v0.1.1 Self-Correction Log
+- **`K1` (Native Hardware Drift): PASS** (`12.50%` MPS BF16 single-step flips; `15.6%` live NVIDIA L4 FP16 vs Apple MPS FP16 and `43.8%` NVIDIA L4 BF16 vs FP32 64-tok trajectory splits).
+- **`K2` (Margin Gate Pareto): PASS (single-step)** at `tau = 0.05/0.10`, while exposing that final-layer-only LM-head escalation with `S=2` `Q32` (`2.73%` quantization floor) cannot undo 28-layer multi-step drift.
+- **`K3` (Linear-Only `Q32` vs Non-Linear): TRIGGERED** (`70.0%` of Layer-27 BF16 flips and `100%` of FP16 `RMSNorm` overflow flips survive linear-only `Q32`; promoting non-linearities to `FP64` fixed `251/256` FP16 overflows).
+- **`K4` (Latency Ceiling `<= 1.35x`): TRIGGERED** (`3.518x` un-fused Python overhead, quantifying `7.19x` Metal/Triton fusion required for online serving).
+- **v0.1.1 Cross-Vendor Self-Correction:** Running real NVIDIA L4 silicon caught two implementation bugs in v0.1.0: (1) `diff_gate.py` compared `predicted_letter` vs `predicted_choice` across snapshot schemas (fixed to check both); (2) custom batched decode in `mlx_qwen2.py` used `-1e4` instead of `-inf` masking on left-padded batches, inflating v0.1.0's `MPS-vs-MLX` multi-step divergence (`98.4%`) and `MLX BF16 vs FP32` ESS drop (`1.73%`) while single-step parity remained exact (`0/256` vs `NVIDIA L4 FP32`). All v0.1.1 multi-step and RLVR receipts above use clean official HuggingFace `Qwen2ForCausalLM` execution on both NVIDIA L4 and Apple M1 Pro, and the Colab notebook now explicitly deletes 1.5B globals before Cell 5 (`Qwen2.5-7B`).
 
 ## Quickstart
 
 ```bash
 pip install -e ".[dev]"
-
-# 1. Fingerprint local silicon + B200/XMX/MI300X simulators
 arithseal probe -o silicon_fingerprint.json
-
-# 2. Audit any two snapshots or OpenAI-compatible endpoints in CI
 arithseal ci-gate \
-  --snapshot-a benchmarks/results/apple_m1pro_arithseal_snapshot.json --arm-a mlx_fp32 \
+  --snapshot-a benchmarks/results/nvidia_l4_arithseal_snapshot.json --arm-a cuda_bf16 \
   --snapshot-b benchmarks/results/apple_m1pro_arithseal_snapshot.json --arm-b mps_bf16 \
-  --max-flip-rate 0.02 --seal -o ci_gate_receipt.json
-
-# 3. Audit RLVR / GRPO rollout-vs-trainer drift
+  --max-flip-rate 0.02 --seal -o cross_vendor_ci_gate.json
 arithseal rl-audit \
-  --rollout benchmarks/results/apple_m1pro_arithseal_snapshot.json --rollout-arm mlx_bf16 \
-  --trainer benchmarks/results/apple_m1pro_arithseal_snapshot.json --trainer-arm mlx_fp32 \
-  --seal -o rl_audit_receipt.json
-
-# 4. Offline cryptographic verification (< 10 ms, rejects 1-byte tamper)
-arithseal verify-receipt benchmarks/results/llm_flip_audit_sealed.json
+  --paired benchmarks/results/nvidia_l4_arithseal_snapshot.json \
+  --pair-key cuda_bf16_b32_rollout_vs_cuda_bf16_b1_trainer --seal -o rl_audit.json
+arithseal verify-receipt benchmarks/results/cross_vendor_nvidia_l4_fp16_vs_apple_mps_fp16_sealed.json
 ```
-
-## Cross-Vendor NVIDIA CUDA Companion Notebook
-
-Open [`notebooks/arithseal_nvidia_vs_apple_colab.ipynb`](notebooks/arithseal_nvidia_vs_apple_colab.ipynb) directly in Google Colab (L4 / A100 / T4) to run the identical `256` MC + `64 x 64` greedy `Qwen/Qwen2.5-1.5B` prompt suite (plus optional `Qwen/Qwen2.5-7B` on `>= 20 GB` VRAM), export `nvidia_cuda_arithseal_snapshot.json`, and run live NVIDIA CUDA vs Apple M1 Pro diffs via `arithseal diff` and `arithseal rl-audit`.
-
-## Sealed Receipts Included
-
-| Artifact | Kind | Merkle Root (SHA-256 Prefix) |
-| :--- | :--- | :--- |
-| `benchmarks/results/silicon_fingerprint_sealed.json` | `silicon_fingerprint` | `cda37ff09ccc5be0...` |
-| `benchmarks/results/llm_flip_audit_sealed.json` | `llm_flip_audit` | `0771ac400678bbdb...` |
-| `benchmarks/results/margin_gate_eval_sealed.json` | `margin_gate_eval` | `6fedb0951327c16a...` |
-| `benchmarks/results/diff_mlx_fp32_vs_mps_bf16_sealed.json` | `cross_silicon_diff` | `d8553bc4a5f53b83...` |
-| `benchmarks/results/rl_audit_mlx_bf16_vs_fp32_sealed.json` | `rl_rollout_drift_audit` | `cc0aa482bc58d9ef...` |

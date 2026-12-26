@@ -355,7 +355,7 @@ class MLXQwen2Runner:
             allow = (causal[None, :, :] & valid_mask[:, None, :]) | np.eye(max_len, dtype=np.bool_)[
                 None, :, :
             ]
-            prefill_mask = mx.array(np.where(allow, 0.0, -1e4).astype(np.float32)[:, None, :, :]).astype(
+            prefill_mask = mx.array(np.where(allow, 0.0, -np.inf).astype(np.float32)[:, None, :, :]).astype(
                 self.dtype
             )
 
@@ -406,7 +406,7 @@ class MLXQwen2Runner:
                 if step + 1 < max_new_tokens:
                     kv_valid = np.concatenate([kv_valid, np.ones((bsz, 1), dtype=np.bool_)], axis=1)
                     dec_mask = mx.array(
-                        np.where(kv_valid, 0.0, -1e4).astype(np.float32)[:, None, None, :]
+                        np.where(kv_valid, 0.0, -np.inf).astype(np.float32)[:, None, None, :]
                     ).astype(self.dtype)
                     next_id_arr = mx.array(next_tokens[:, None])
                     x = self._w("model.embed_tokens.weight")[next_id_arr]

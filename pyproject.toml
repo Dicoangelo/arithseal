@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arithseal"
-version = "0.1.0"
+version = "0.1.1"
 description = "Cross-silicon matrix-core fingerprinting, hole-free Radix-16 Q32 arithmetic, margin-gated LLM escalation, and Ed25519/Merkle determinism receipts."
 readme = "README.md"
 license = "Apache-2.0"

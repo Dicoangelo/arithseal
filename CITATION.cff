@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use ArithSeal in your research or engineering audits, please cite it as below."
 title: "ArithSeal: Cross-Silicon Matrix-Core Fingerprinting, Associative Q32 Margin-Gated Escalation, and Cryptographic Determinism Receipts"
-version: "0.1.0"
+version: "0.1.1"
 date-released: "2026-12-25"
 license: "Apache-2.0"
 type: software
