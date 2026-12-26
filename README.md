@@ -1,4 +1,6 @@
-# ArithSeal v0.1.1
+# ArithSeal v0.1.2
+
+[![DOI](https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25649004-a855f7?style=for-the-badge&logo=zenodo&logoColor=white&labelColor=0d1117)](https://doi.org/10.5281/zenodo.25649004) [![PyPI](https://img.shields.io/pypi/v/arithseal?style=for-the-badge&color=22d3ee&labelColor=0d1117)](https://pypi.org/project/arithseal/)
 
 **Cross-Silicon Matrix-Core Fingerprinting, Associative Q32 Auditing, RLVR Rollout-vs-Trainer Drift Detection, and Ed25519/Merkle CI Determinism Gate**
 
