@@ -83,7 +83,10 @@ def test_k3_v2_four_arm_attribution_fields() -> None:
         assert "lowp_linear_plus_q32_assoc_rmsnorm" in block
         assert "full_stack_q32_assoc" in block
         assert "k3_v2_full_stack_flip_reduction_share" in block
-        assert block["full_stack_q32_assoc"]["mean_kl_vocab"] <= block["lowp_baseline"]["mean_kl_vocab"] + 1e-4
+        # Associative Q32 RMSNorm must match exact FP64 RMSNorm (within 1e-5 KL)
+        fp64_nl_kl = res["regimes"]["q32_linear_plus_fp64_nonlinear"]["mean_kl_vocab"]
+        assert abs(block["full_stack_q32_assoc"]["mean_kl_vocab"] - fp64_nl_kl) < 1e-5
+        assert block["full_stack_q32_assoc"]["mean_kl_vocab"] < 0.01
 
 
 def test_benchmark_assoc_kernels_cpu_smoke() -> None:
