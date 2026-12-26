@@ -28,6 +28,7 @@ from arithseal.receipts import seal_artifact, write_sealed_receipt
 
 DEFAULT_TAU_GRID: tuple[float, ...] = (0.05, 0.10, 0.25, 0.50)
 DEFAULT_CLIP_EPSILONS: tuple[float, ...] = (0.1, 0.2)
+DEFAULT_HORIZON_GRID: tuple[int, ...] = (64, 128, 256, 512, 1024)
 NEAR_TIE_MARGIN_THRESHOLD_NATS: float = 0.10
 IS_SPIKE_RATIO_THRESHOLD: float = 0.05
 LOGPROB_SPIKE_THRESHOLD: float = 0.02
@@ -1024,6 +1025,88 @@ def register_rl_audit_subparser(subparsers: Any) -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", help="Path to write output JSON report or receipt")
     p.set_defaults(func=_cmd_rl_audit)
     return p
+
+
+def audit_rl_horizon_sweep(
+    sequences: Sequence[RolloutTrainerSequence],
+    *,
+    horizons: Sequence[int] = DEFAULT_HORIZON_GRID,
+    tau_grid: Sequence[float] = DEFAULT_TAU_GRID,
+    clip_epsilons: Sequence[float] = DEFAULT_CLIP_EPSILONS,
+) -> dict[str, Any]:
+    """Measure RLVR / GRPO Kish ESS/N(L), IS ratio P99, and clip rates across rollout horizons L.
+
+    Truncates each paired sequence at prefix length L (for every horizon L <= min sequence length)
+    so the exact decay of effective sample size with reasoning length L is quantified directly.
+    """
+    if len(sequences) == 0:
+        raise ValueError("At least one paired sequence is required for horizon sweep")
+    min_len = min(len(s.rollout_logprobs) for s in sequences)
+    valid_horizons = sorted({int(h) for h in horizons if 1 <= int(h) <= min_len})
+    if not valid_horizons:
+        valid_horizons = [min_len]
+
+    by_horizon: dict[str, Any] = {}
+    h_vals: list[float] = []
+    ess_vals: list[float] = []
+
+    for h in valid_horizons:
+        sub_seqs = [
+            RolloutTrainerSequence(
+                prompt_id=s.prompt_id,
+                rollout_logprobs=s.rollout_logprobs[:h],
+                trainer_logprobs=s.trainer_logprobs[:h],
+                top2_margins=s.top2_margins[:h] if s.top2_margins is not None else None,
+                token_ids=s.token_ids[:h] if s.token_ids is not None else None,
+                recalibrated_logprobs=(
+                    s.recalibrated_logprobs[:h] if s.recalibrated_logprobs is not None else None
+                ),
+            )
+            for s in sequences
+        ]
+        rep = audit_rollout_trainer_drift(
+            sub_seqs,
+            tau_grid=tau_grid,
+            clip_epsilons=clip_epsilons,
+        )
+        ess_ratio = float(rep["importance_sampling"]["sequence_ess"]["ess_over_n"])
+        by_horizon[str(h)] = {
+            "horizon_tokens": h,
+            "n_sequences": len(sub_seqs),
+            "sequence_ess_over_n": ess_ratio,
+            "token_ess_over_n": float(rep["importance_sampling"]["token_ess"]["ess_over_n"]),
+            "p99_abs_logprob_drift": float(rep["logprob_drift"]["abs_drift"]["p99"]),
+            "p99_seq_is_deviation": float(
+                rep["importance_sampling"]["sequence_abs_deviation_from_1"]["p99"]
+            ),
+            "clip_rate_eps_0_1_seq": float(
+                rep["clipping_distortion"]["eps_0.1"]["sequence_clip_rate"]
+            ),
+            "clip_rate_eps_0_2_seq": float(
+                rep["clipping_distortion"]["eps_0.2"]["sequence_clip_rate"]
+            ),
+            "clip_rate_eps_0_2_tok": float(
+                rep["clipping_distortion"]["eps_0.2"]["token_clip_rate"]
+            ),
+        }
+        h_vals.append(float(h))
+        ess_vals.append(max(ess_ratio, 1e-12))
+
+    # Fit log(ESS/N) = slope * (L / 1000) + intercept to report decay rate per 1,000 rollout tokens
+    ess_log_decay_per_1k: float | None = None
+    if len(h_vals) >= 2:
+        x_k = np.asarray(h_vals, dtype=np.float64) / 1000.0
+        y_log = np.log(np.asarray(ess_vals, dtype=np.float64))
+        slope, _ = np.polyfit(x_k, y_log, 1)
+        ess_log_decay_per_1k = float(slope)
+
+    return {
+        "n_sequences": len(sequences),
+        "min_sequence_length": min_len,
+        "horizons_evaluated": valid_horizons,
+        "ess_log_decay_per_1k_tokens": ess_log_decay_per_1k,
+        "by_horizon": by_horizon,
+    }
 
 
 def build_parser() -> argparse.ArgumentParser:

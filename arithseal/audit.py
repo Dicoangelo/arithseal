@@ -26,6 +26,7 @@ from arithseal.gate import (
     softmax_fp64,
     theorem1_flip_kl_bound,
 )
+from arithseal.kernels.triton_assoc import assoc_rmsnorm_numpy_q32
 from arithseal.mlx_qwen2 import MLXQwen2Runner, find_local_qwen_snapshot
 from arithseal.probe import _cast_bf16_as_fp64, simulate_nvidia_b200_dot
 from arithseal.prompts import (
@@ -367,11 +368,50 @@ def run_layer_block_q32_vs_nonlinear_attribution(
         surv_flips = q32_lp_entry["vocab_flips"]
         fp64_flips = regimes["q32_linear_plus_fp64_nonlinear"]["vocab_flips"]
         surv_share = float(surv_flips / base_flips) if base_flips > 0 else 0.0
+
+        # 3c (v0.2 K3-v2 Arm 2): Associative Q32 RMSNorm + lowp linear (isolates norm fix alone)
+        h1_q32n = assoc_rmsnorm_numpy_q32(x0, w_pln, eps=rms_norm_eps)
+        g_q32n = _linear_lowp(h1_q32n, wg, dt)
+        u_q32n = _linear_lowp(h1_q32n, wu, dt)
+        mid_q32n = (
+            (_silu_fp64(g_q32n) * u_q32n).astype(np.float16).astype(np.float64)
+            if dt == "fp16"
+            else _cast_bf16_as_fp64(_silu_fp64(g_q32n) * u_q32n)
+        )
+        d_q32n = _linear_lowp(mid_q32n, wd, dt)
+        x_fin_q32n = x0 + d_q32n
+        h_fin_q32n = assoc_rmsnorm_numpy_q32(x_fin_q32n, w_fln, eps=rms_norm_eps)
+        logits_q32n_lp_lin = _linear_lowp(h_fin_q32n, w_head, dt)
+        q32n_lp_entry = _compare(
+            logits_q32n_lp_lin, f"{dt.upper()} linear + Q32-assoc RMSNorm/FP64 SiLU"
+        )
+
+        # 3d (v0.2 K3-v2 Arm 3): Full-stack associative (Q32 linear + Q32-assoc RMSNorm + FP64 SiLU)
+        qx_1_full = quantize_radix16(h1_q32n, slices=2, rotate=True)
+        g_full, _ = q32_linear(qx_1_full, qw_g)
+        u_full, _ = q32_linear(qx_1_full, qw_u)
+        mid_full = _silu_fp64(g_full) * u_full
+        qx_mid_full = quantize_radix16(mid_full, slices=2, rotate=True)
+        d_full, _ = q32_linear(qx_mid_full, qw_d)
+        h_fin_full = assoc_rmsnorm_numpy_q32(x0 + d_full, w_fln, eps=rms_norm_eps)
+        qx_fin_full = quantize_radix16(h_fin_full, slices=2, rotate=True)
+        logits_full_assoc, _ = q32_linear(qx_fin_full, qw_head)
+        full_assoc_entry = _compare(
+            logits_full_assoc, "Full-stack Q32 linear + Q32-assoc RMSNorm + FP64 SiLU"
+        )
+        full_flips = full_assoc_entry["vocab_flips"]
+        k3_v2_eliminated_share = (
+            float((base_flips - full_flips) / base_flips) if base_flips > 0 else 1.0
+        )
+
         regimes[dt] = {
             "lowp_baseline": base_entry,
             "q32_linear_plus_lowp_nonlinear": q32_lp_entry,
+            "lowp_linear_plus_q32_assoc_rmsnorm": q32n_lp_entry,
+            "full_stack_q32_assoc": full_assoc_entry,
             "surviving_vocab_flip_share_under_q32_only": surv_share,
             "residual_flips_eliminated_by_fp64_nonlinear": max(0, surv_flips - fp64_flips),
+            "k3_v2_full_stack_flip_reduction_share": k3_v2_eliminated_share,
         }
 
     return {
