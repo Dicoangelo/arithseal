@@ -1,0 +1,84 @@
+cff-version: 1.2.0
+message: "If you use ArithSeal in your research or engineering audits, please cite it as below."
+title: "ArithSeal: Cross-Silicon Matrix-Core Fingerprinting, Associative Q32 Margin-Gated Escalation, and Cryptographic Determinism Receipts"
+version: "0.1.0"
+date-released: "2026-12-25"
+license: "Apache-2.0"
+type: software
+authors:
+  - family-names: "Angelo"
+    given-names: "Dico"
+    affiliation: "Independent Researcher, Metaventions AI"
+    orcid: "https://orcid.org/0009-0001-6291-7311"
+keywords:
+  - floating-point non-associativity
+  - matrix-core fingerprinting
+  - quantization decision flips
+  - associative Q32 arithmetic
+  - margin-gated escalation
+  - cryptographic receipts
+  - LLM reproducibility
+references:
+  - type: article
+    title: "How Many Bits Does Intelligence Need? A Three-Term First-Principles Law Connecting Bit-Plane Arithmetic, Fisher Water-Filling, and Decision Flips"
+    authors:
+      - family-names: "Zhang"
+        given-names: "Keyao"
+    year: 2026
+    identifiers:
+      - type: other
+        value: "arXiv:2612.40897v1"
+  - type: article
+    title: "Accurate Models of Intel XMX and Xeon AMX Floating-Point Matrix Multipliers"
+    authors:
+      - family-names: "Khattak"
+        given-names: "Faizan A."
+      - family-names: "Mikaitis"
+        given-names: "Mantas"
+    year: 2026
+    identifiers:
+      - type: other
+        value: "arXiv:2612.37941v1"
+  - type: article
+    title: "NDGuard: Detecting and Fixing LLM Inference Nondeterminism on Edge NPUs"
+    authors:
+      - family-names: "Gupta"
+        given-names: "Shubham"
+      - family-names: "Reddy"
+        given-names: "Gagan Adithya"
+      - family-names: "Muni"
+        given-names: "Aarav"
+      - family-names: "Gangwal"
+        given-names: "Pranav"
+      - family-names: "Murthy"
+        given-names: "Aryama V"
+      - family-names: "Shukla"
+        given-names: "Priyesh"
+    year: 2026
+    identifiers:
+      - type: other
+        value: "arXiv:2612.40881v1"
+  - type: article
+    title: "NumericBridge: Mitigating Numerical Discrepancies in Existing GPU and NPU Stacks at Scale"
+    authors:
+      - family-names: "Xie"
+        given-names: "Xinyuan"
+      - family-names: "Wang"
+        given-names: "Benyou"
+    year: 2026
+    identifiers:
+      - type: other
+        value: "arXiv:2612.41334v1"
+  - type: article
+    title: "ENIGMA: Equivalent but Non-Isomorphic Computational Graphs for Model Training Acceleration"
+    authors:
+      - family-names: "Li"
+        given-names: "Zheng"
+      - family-names: "Cheng"
+        given-names: "Jerry"
+      - family-names: "Gu"
+        given-names: "Huanying Helen"
+    year: 2026
+    identifiers:
+      - type: other
+        value: "arXiv:2612.38482v1"

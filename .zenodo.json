@@ -1,0 +1,30 @@
+{
+  "title": "ArithSeal: Cross-Silicon Matrix-Core Fingerprinting, Associative Q32 Auditing, RLVR Rollout-vs-Trainer Verification & CI Determinism Gate",
+  "upload_type": "software",
+  "description": "Cross-silicon numerical reproducibility and audit suite exposing silent non-associative divergence across Apple Silicon (AMX, Metal MPS, MLX) and datacenter matrix cores (NVIDIA B200, Intel PVC XMX, AMD MI300X), featuring live Qwen2.5-1.5B O(KL^1/2) flip-law audits, RLVR/GRPO rollout-vs-trainer importance-sampling drift detection, OpenAI-compatible endpoint/snapshot CI migration gating, and offline-verifiable RFC 8032 Ed25519 + RFC 6962 SHA-256 Merkle receipts.",
+  "creators": [
+    {
+      "name": "Angelo, Dico",
+      "affiliation": "Independent Researcher, Metaventions AI",
+      "orcid": "0009-0001-6291-7311"
+    }
+  ],
+  "license": "apache-2.0",
+  "keywords": [
+    "numerical reproducibility",
+    "floating-point arithmetic",
+    "matrix multipliers",
+    "LLM evaluation",
+    "reinforcement learning",
+    "quantization",
+    "Ed25519",
+    "Merkle tree"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://horizon.metaventionsai.com/horizon/2026-12-25-non-associative-cliff-arithseal",
+      "relation": "isDocumentedBy",
+      "scheme": "url"
+    }
+  ]
+}
