@@ -125,3 +125,39 @@ def test_rl_horizon_sweep_tracks_monotonic_ess_decay() -> None:
     ess_512 = sweep["by_horizon"]["512"]["sequence_ess_over_n"]
     assert 0.0 < ess_512 < ess_64 <= 1.0
     assert sweep["ess_log_decay_per_1k_tokens"] is not None
+
+
+def test_patch_model_end_to_end_zero_batch_diff() -> None:
+    import torch.nn as nn
+
+    from arithseal.patch import patch_model, unpatch_model
+
+    class _MockRMSNorm(nn.Module):
+        def __init__(self, d: int) -> None:
+            super().__init__()
+            self.weight = nn.Parameter(torch.ones(d))
+            self.variance_epsilon = 1e-6
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.variance_epsilon) * self.weight
+
+    class _MockMLP(nn.Module):
+        def __init__(self, d: int = 128) -> None:
+            super().__init__()
+            self.norm = _MockRMSNorm(d)
+            self.fc1 = nn.Linear(d, d)
+            self.fc2 = nn.Linear(d, 64)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            return self.fc2(torch.nn.functional.silu(self.fc1(self.norm(x))))
+
+    model = _MockMLP().eval()
+    patched = patch_model(model, use_triton=False)
+    assert patched == {"rmsnorm_patched": 1, "linear_patched": 2}
+    x = torch.randn(8, 128)
+    with torch.no_grad():
+        y1 = model(x[:1])[0]
+        y8 = model(x)[0]
+    assert float((y8 - y1).abs().max().item()) == 0.0
+    restored = unpatch_model(model)
+    assert restored == {"rmsnorm_restored": 1, "linear_restored": 2}
