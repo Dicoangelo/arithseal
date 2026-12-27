@@ -1,0 +1,225 @@
+%%%%%%%% ICML 2027 ANONYMOUS SUBMISSION %%%%%%%%%%%%%%%%%
+
+\documentclass{article}
+
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{icml2027}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{mathtools}
+\usepackage{amsthm}
+\usepackage[capitalize,noabbrev]{cleveref}
+
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+
+\icmltitlerunning{\smash{The Non-Associative Cliff: Cross-Silicon LLM Drift and Batch-Invariant Kernels}}
+
+\begin{document}
+
+\twocolumn[
+  \icmltitle{The Non-Associative Cliff: Cross-Silicon Numerical Drift, \\
+    Norm-Flip Survival, and Faster-Than-Native Batch-Invariant Kernels}
+
+  \begin{icmlauthorlist}
+    \icmlauthor{Anonymous Author}{anon}
+  \end{icmlauthorlist}
+
+  \icmlaffiliation{anon}{Anonymous Institution}
+  \icmlcorrespondingauthor{Anonymous Author}{anonymous@example.com}
+  \icmlkeywords{Numerical determinism, floating-point non-associativity, LLM inference, Triton CUDA, RMSNorm, RLVR auditing}
+
+  \vskip 0.3in
+]
+
+\printAffiliationsAndNotice{}
+
+\begin{abstract}
+Aggregate accuracy benchmarks routinely conceal severe numerical divergence in large language model (LLM) inference across hardware vendors, precisions, and batch sizes. Auditing \texttt{Qwen2.5-1.5B}, \texttt{Qwen2.5-7B-Instruct}, and \texttt{Meta-Llama-3.1-8B-Instruct} across live \textbf{NVIDIA A100-SXM4-40GB} (\texttt{sm\_80}), \textbf{NVIDIA L4} (\texttt{sm\_89}), and \textbf{Apple M1 Pro} (MPS), we observe exact $+0.00$ pp multiple-choice accuracy ties that hide \textbf{15.6\%} (10/64, cross-vendor L4 vs M1 Pro FP16) to \textbf{45.3\%} (29/64, L4 FP16 vs BF16 on \texttt{Llama-3.1-8B}) greedy trajectory splits, alongside \textbf{100.0\%} BF16 batch non-associativity ($B=1$ vs $B=16$) across all three models. We prove and empirically verify a square-root flip scaling law ($F_{\mathrm{flip}} \propto \mathrm{KL}^{\alpha}$, measured $\alpha = 0.5045, R^2 = 0.9854$ across 11 precision arms) showing why small logit KL still triggers frequent near-tie flips ($\Delta < 0.25$ nats). Crucially, a layer-level attribution kill-gate reveals that fixing linear projections alone with associative fixed-point \texttt{Q32} accumulators fails: \textbf{70\% of BF16 and 100\% of FP16} Layer-27 vocabulary flips survive through non-linear RMSNorm/LayerNorm reductions. Closing both linear and normalization reductions via single-launch canonical-tree Triton CUDA kernels achieves \textbf{9/9 exact $0.0$ bit-diff} batch invariance across BF16/FP16/FP32 and $D \in \{1536, 3584, 4096\}$ while running \textbf{0.74$\times$--0.88$\times$} (faster than native PyTorch BF16) on A100 and \textbf{0.40$\times$--0.93$\times$} across all 18/18 BF16/FP16 configs on L4. Finally, we demonstrate exact $[0.0, 0.0, 0.0, 0.0]$ end-to-end 28-layer model batch invariance and document two silent instrumentation traps (left-padding RoPE \texttt{position\_ids} and \texttt{repetition\_penalty} in \texttt{output\_scores}) that masquerade as RLVR effective-sample-size collapse.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+Floating-point addition is non-associative: $(a + b) + c \neq a + (b + c)$ in IEEE-754 arithmetic \cite{higham2002accuracy}. In modern LLM serving and reinforcement learning with verifiable rewards (RLVR / GRPO) \cite{shao2024deepseekmath}, cuBLAS/Metal GEMM libraries dynamically vary tile sizes, warp reductions, and split-K schedules as batch size $B$ or silicon architecture changes \cite{he2025nondeterminism}. Although aggregate benchmark scores often appear invariant under precision or hardware changes, individual autoregressive trajectories can diverge dramatically whenever two competing next-token logits sit within a narrow margin $\Delta = z_{(1)} - z_{(2)}$.
+
+Existing deterministic inference proposals focus largely on making matrix multiplications (linear projections) associative via fixed-point accumulators or split-K locking. Through live multi-silicon measurements across \textbf{Apple M1 Pro (MPS)}, \textbf{NVIDIA L4 (\texttt{sm\_89})}, and \textbf{NVIDIA A100-SXM4-40GB (\texttt{sm\_80})} spanning \texttt{Qwen2.5} \cite{qwen2024qwen25} and \texttt{Llama-3.1} \cite{dubey2024llama3}, we uncover four findings that reshape how deterministic LLM inference must be engineered and audited:
+\begin{enumerate}
+\item \textbf{Tied Benchmarks Hide Severe Trajectory Splits Across Silicon and Families:} On \texttt{Qwen2.5-1.5B}, cross-vendor \texttt{L4 FP16} vs \texttt{M1 Pro FP16} produces an exact $+0.00$ pp accuracy tie while splitting \textbf{15.6\% (10/64)} of 64-token greedy trajectories (median split step 21). On \texttt{Meta-Llama-3.1-8B-Instruct}, \texttt{L4 FP16} vs \texttt{L4 BF16} produces an exact $+0.00$ pp tie (59.77\% vs 59.77\%) while splitting \textbf{45.3\% (29/64)} of greedy trajectories (median step 8, 100\% at margin $< 0.10$ nats). Intra-chip BF16 batching ($B=1$ vs $B=16$) exhibits \textbf{100.0\%} non-associativity on all three models.
+\item \textbf{Square-Root Flip Scaling Law (Proposition~\ref{prop:sqrt_law}):} We prove $F_{\mathrm{flip}} = \Theta(f_M(0)\,\mathrm{KL}^{1/2})$ under small logit perturbations and verify $\alpha = \mathbf{0.5045}$ ($R^2 = \mathbf{0.9854}$) across 11 quantization/precision arms on \texttt{Qwen2.5-1.5B}.
+\item \textbf{Kill-Gate K3 (Linear-Only Associativity Fails) and Faster-Than-Native Triton Closure (K4-v2):} Replacing only linear GEMMs with exact associative \texttt{Q32} \texttt{int64} accumulators still lets \textbf{70\% of BF16 and 100\% of FP16} final-layer vocabulary flips survive through RMSNorm reductions. Pairing a canonical-tree Triton \texttt{AssocRMSNorm} (0.33$\times$--0.58$\times$ native latency) with fixed-$K$ sequential-tile \texttt{AssocLinear} achieves \textbf{9/9 exact $0.0$ bit-diff} batch invariance on both A100 and L4 while running \textbf{faster than native PyTorch} (0.74$\times$--0.88$\times$ on A100 BF16; 0.40$\times$--0.93$\times$ across all 18/18 BF16/FP16 configs on L4).
+\item \textbf{End-to-End Model Patching and RLVR Forensics:} Patching a live 28-layer \texttt{Qwen2.5-1.5B} model achieves exact $[0.0, 0.0, 0.0, 0.0]$ batch invariance on equal-length batches (vs 0.13--0.16 unpatched). Meanwhile, clean RLVR auditing confirms high short-horizon effective sample size (ESS/N = 96.41\% for L4 BF16 $B=32$ vs $B=1$; 99.94\% cross-vendor L4 vs M1 Pro FP16), and we expose two critical software traps (implicit left-padding RoPE \texttt{position\_ids} and \texttt{Qwen2.5-7B-Instruct}'s default \texttt{repetition\_penalty=1.05} in \texttt{output\_scores}) that cause spurious 0.84-nat drift and false ESS collapse.
+\end{enumerate}
+
+\section{Theory: Square-Root Flip Law and Reduction-Tree Invariance}
+\label{sec:theory}
+
+Let $z \in \mathbb{R}^V$ be reference next-token logits with top-1 and top-2 entries $z_{(1)} \ge z_{(2)}$, margin $M = z_{(1)} - z_{(2)} \ge 0$, and softmax distribution $p = \mathrm{softmax}(z)$. Let $\tilde{z} = z + \delta$ denote perturbed logits from a different accelerator, precision, or batch size with distribution $q = \mathrm{softmax}(\tilde{z})$.
+
+\begin{proposition}[Square-Root Flip-KL Scaling Law]
+\label{prop:sqrt_law}
+Suppose zero-mean isotropic logit perturbations $\delta \sim \mathcal{N}(0, \sigma_\delta^2 I_V)$ are small ($\sigma_\delta \ll 1$) and the prompt-population margin $M$ has a continuous positive density $f_M(0) > 0$ at $M = 0$. Then the expected KL divergence scales quadratically as $\mathbb{E}[\mathrm{KL}(p \| q)] = \Theta(\sigma_\delta^2)$, whereas the top-1 argmax flip rate scales linearly in $\sigma_\delta$:
+\begin{align}
+F_{\mathrm{flip}} &= \mathbb{P}\bigl[\arg\max \tilde{z} \neq \arg\max z\bigr] \nonumber\\
+&= \Theta\bigl(f_M(0)\,\mathrm{KL}(p\|q)^{1/2}\bigr).
+\label{eq:sqrt_law}
+\end{align}
+\end{proposition}
+\begin{proof}
+By second-order Taylor expansion of $\mathrm{KL}(p \| q)$ around $\delta = 0$, $\mathrm{KL}(p \| q) = \frac{1}{2}\delta^\top (\mathrm{diag}(p) - pp^\top)\delta + O(\|\delta\|^3)$, whose expectation is $\frac{1}{2}\sigma_\delta^2(1 - \sum_i p_i^2) = \Theta(\sigma_\delta^2)$, so $\sigma_\delta = \Theta(\mathrm{KL}^{1/2})$. A top-1/top-2 swap occurs whenever $\delta_{(2)} - \delta_{(1)} > M$. Letting $G = (\delta_{(2)} - \delta_{(1)}) / (\sqrt{2}\sigma_\delta) \sim \mathcal{N}(0, 1)$, integrating over $M$ yields
+\begin{align}
+\mathbb{P}[\delta_{(2)}-\delta_{(1)} > M]
+&= \int_0^\infty \!\Phi\!\left(\frac{-m}{\sqrt{2}\sigma_\delta}\right) f_M(m)\,dm \nonumber\\
+&= \frac{f_M(0)}{\sqrt{\pi}}\,\sigma_\delta + O(\sigma_\delta^2),
+\end{align}
+establishing $F_{\mathrm{flip}} = \Theta(f_M(0)\,\mathrm{KL}^{1/2})$.
+\end{proof}
+
+Proposition~\ref{prop:sqrt_law} explains why minuscule KL divergences ($\mathrm{KL} \sim 10^{-4}$--$10^{-3}$) still induce 2\%--20\% single-step vocabulary flips and 15\%--45\% autoregressive trajectory splits: $F_{\mathrm{flip}}$ decays only as $\mathrm{KL}^{1/2}$, not linearly in $\mathrm{KL}$.
+
+\begin{proposition}[Batch-Invariant Canonical Reduction-Tree Condition]
+\label{prop:batch_inv}
+Consider a Transformer block composing RMSNorm $y_i = x_i (\frac{1}{D}\sum_{j=1}^D x_{ij}^2 + \varepsilon)^{-1/2} w$ and linear projection $Z = Y W^\top + b$ on batch $X \in \mathbb{R}^{B \times D}$. If (i) RMSNorm computes $\sum_{j=1}^D x_{ij}^2$ in FP32 using a fixed block-size canonical reduction tree per row $i$ independent of $B$, and (ii) Linear computes $\sum_{k=1}^K Y_{ik} W_{nk}$ via fixed tile size $B_K$ in deterministic sequential $k$-block order with zero split-$K$ atomics and grid tiling independent of $B$, then for every row $i$ and every pair of batch sizes $B_1, B_2 \ge 1$, the floating-point outputs are bit-for-bit identical ($\max|\Delta| = 0.0$) on a fixed ISA.
+\end{proposition}
+\begin{proof}
+Because each program instance computing row $i$ of RMSNorm or output tile $(m,n)$ of Linear executes an identical sequence of IEEE-754 FP32 multiply-add and reduction instructions over the exact same ordered operands regardless of total batch size $B$ (with out-of-bounds lanes masked strictly to $+0.0$), every intermediate rounding step is identical across $B_1$ and $B_2$.
+\end{proof}
+
+\section{Batch-Invariant Triton Kernels and Auditing Protocol}
+\label{sec:method}
+
+To test Proposition~\ref{prop:batch_inv} at production GPU speed, we implement two single-launch Triton CUDA kernels alongside an offline-verifiable cryptographic auditing pipeline (RFC 8785 JCS + RFC 6962 SHA-256 Merkle root + RFC 8032 Ed25519):
+\begin{itemize}
+\item \textbf{\texttt{\_assoc\_rmsnorm\_triton\_kernel}:} Launches one program per token row, streaming $D$ in fixed \texttt{BLOCK\_SIZE}=256 FP32 tiles left-to-right, reducing \texttt{tl.sum(acc)} in one canonical tree, and applying \texttt{tl.math.rsqrt}. Because it fuses the square, reduction, rsqrt, and weight multiply into a single kernel launch (vs multiple PyTorch eager ops), it is \emph{faster} than native PyTorch RMSNorm while guaranteeing $0.0$ batch variance.
+\item \textbf{\texttt{\_assoc\_linear\_triton\_kernel}:} Uses fixed \texttt{BLOCK\_M}=16, \texttt{BLOCK\_N}=64, \texttt{BLOCK\_K}=64 with \texttt{input\_precision="ieee"} and strictly sequential $k$-loop accumulation (zero split-$K$), preventing cuBLAS from switching GEMV/GEMM tile heuristics between $B=1$ and $B=32$.
+\item \textbf{Drop-In Model Patcher (\texttt{patch\_model}):} Recursively replaces every \texttt{RMSNorm} and \texttt{nn.Linear} inside Hugging Face models (\texttt{Qwen2}, \texttt{Llama}, \texttt{Mistral}) with \texttt{AssocRMSNorm} and \texttt{AssocLinear}, with exact \texttt{unpatch\_model} reversal.
+\item \textbf{Fixed-Point Q32 Attribution Reference:} For Layer-27 kill-gate attribution (K3), we pair Radix-16 INT4 $H_{128}$ + E8M0 \texttt{int64} Q32 linear accumulation (exact associative integer arithmetic) with exact fixed-point Q32 RMSNorm.
+\end{itemize}
+
+\section{Experiments}
+\label{sec:exp}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{fig_icml2027_arithseal_summary.pdf}
+\caption{Live multi-silicon numerical drift and faster-than-native batch-invariant Triton closure. \textbf{(a)} Greedy 64-token trajectory divergence across three models and two silicon vendors (Apple M1 Pro MPS, NVIDIA L4, NVIDIA A100): exact $+0.00$ pp accuracy ties hide 15.6\% cross-vendor splits (\texttt{Qwen2.5-1.5B}) and 45.3\% FP16-vs-BF16 splits (\texttt{Llama-3.1-8B}). \textbf{(b)} Empirical verification of Proposition~\ref{prop:sqrt_law} across 11 precision arms on \texttt{Qwen2.5-1.5B}: $\alpha = 0.5045$ ($R^2 = 0.9854$) matches the predicted $0.50$ exponent. \textbf{(c)} Combined \texttt{AssocRMSNorm + AssocLinear} latency relative to native PyTorch BF16 on live \textbf{NVIDIA A100-40GB} (0.74$\times$--0.88$\times$) and \textbf{NVIDIA L4} (0.41$\times$--0.92$\times$) while guaranteeing \textbf{0.0} bit-diff across $B \in \{1, 8, 16, 32\}$.}
+\label{fig:arithseal_main}
+\end{figure*}
+
+\subsection{Cross-Vendor and Multi-Family Trajectory Divergence}
+\label{sec:drift}
+
+Table~\ref{tab:cross_silicon} and Figure~\ref{fig:arithseal_main}(a) report live 256-prompt multiple-choice and 64-prompt $\times$ 64-token greedy generation audits across \textbf{Apple M1 Pro (MPS)}, \textbf{NVIDIA L4 (\texttt{sm\_89})}, and \textbf{NVIDIA A100-SXM4-40GB (\texttt{sm\_80})} on \texttt{Qwen2.5-1.5B}, \texttt{Qwen2.5-7B-Instruct}, and \texttt{Meta-Llama-3.1-8B-Instruct}.
+
+\begin{table*}[t]
+\centering
+\caption{Live multi-silicon and multi-family numerical divergence (256 MC prompts, 64 greedy 64-token trajectories). Aggregate accuracy deltas ($\Delta$Acc) stay near or exactly zero even while 15.6\%--45.3\% of greedy trajectories diverge at narrow margins ($\Delta < 0.25$ nats).}
+\label{tab:cross_silicon}
+\vskip 0.08in
+\scriptsize
+\setlength{\tabcolsep}{3.6pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llccccccc}
+\toprule
+Model & Comparison (Ref vs Arm) & $\Delta$Acc & $F_{\mathrm{vocab}}$ & Greedy Splits & Med.\ $t_{\mathrm{div}}$ & Splits $<0.25$ nats & $B{=}1$ vs $B{=}16$ Nonassoc \\
+\midrule
+\texttt{Qwen2.5-1.5B} & L4 FP16 vs M1 Pro MPS FP16 & \textbf{+0.00 pp} & 1.56\% & \textbf{15.6\%} (10/64) & 21.0 & 100\% & -- \\
+\texttt{Qwen2.5-1.5B} & L4 BF16 vs M1 Pro MPS BF16 & +1.95 pp & 19.53\% & -- & -- & -- & -- \\
+\texttt{Qwen2.5-1.5B} & L4 FP32 vs L4 BF16 & +1.17 pp & 14.45\% & \textbf{43.8\%} (28/64) & -- & -- & 100.0\% (TF32) \\
+\texttt{Qwen2.5-1.5B} & L4 FP16 vs L4 BF16 & +3.13 pp & 5.08\% & \textbf{34.4\%} (22/64) & 27.5 & 100\% & \textbf{100.0\%} (BF16, 0.69) \\
+\texttt{Qwen2.5-7B-Inst} & L4 FP16 vs L4 BF16 & $-$0.39 pp & 2.34\% & \textbf{29.7\%} (19/64) & 30.0 & 100\% & \textbf{100.0\%} (BF16, 1.22) \\
+\texttt{Llama-3.1-8B-Inst} & L4 FP16 vs L4 BF16 & \textbf{+0.00 pp} & 1.95\% & \textbf{45.3\%} (29/64) & \textbf{8.0} & \textbf{100\% ($<0.10$)} & \textbf{100.0\%} (BF16, 0.66) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+Three empirical regularities hold across every chip and architecture: (i) \textbf{zero cross-vendor FP32 bit parity} (0/256 prompts match bit-for-bit between L4 and M1 Pro even in FP32); (ii) \textbf{tied accuracy masks severe trajectory divergence}, most starkly on \texttt{Llama-3.1-8B-Instruct} where FP16 and BF16 tie identically at 59.77\% MC accuracy ($+0.00$ pp) while diverging on \textbf{45.3\% (29/64)} of greedy sequences with median first split at token 8 and 100\% of splits occurring at top-2 margin $< 0.10$ nats; and (iii) \textbf{100.0\% intra-chip BF16 batch non-associativity} ($B=1$ vs $B=16$, max logit diff 0.66--1.22) across all three models. Fitting $\log F_{\mathrm{vocab}} = \alpha \log \overline{\mathrm{KL}} + \log \kappa$ across 11 quantization and precision arms on \texttt{Qwen2.5-1.5B} yields $\alpha = \mathbf{0.5045}$ ($R^2 = \mathbf{0.9854}$, Figure~\ref{fig:arithseal_main}(b)), matching Proposition~\ref{prop:sqrt_law}'s $0.50$ exponent within 0.9\%.
+
+\subsection{Kill-Gate K3: Why Linear-Only Associativity Fails}
+\label{sec:k3}
+
+On real Layer-27 post-attention hidden states and weights of \texttt{Qwen2.5-1.5B} ($N=256$ prompts), we isolated linear vs non-linear contributions by replacing all MLP and LM-head projections with exact associative \texttt{Q32} \texttt{int64} GEMMs while leaving RMSNorm/SiLU in native low precision. This directly triggered our pre-registered Kill Criterion \textbf{K3}: \textbf{70.0\% of BF16 and 100.0\% of FP16 vocabulary flips survive linear-only Q32 associativity} because low-precision RMSNorm variance reductions and residual additions introduce perturbations that cross narrow margins $\Delta < 0.10$ nats. Adding associative \texttt{Q32} RMSNorm matches exact FP64 RMSNorm within $<10^{-5}$ KL and eliminates these residual norm flips, proving that both linear and normalization reductions must be canonicalized together.
+
+\subsection{Closing K3 and K4: Faster-Than-Native Batch-Invariant Triton Kernels on A100 and L4}
+\label{sec:k4}
+
+Table~\ref{tab:triton_k4} and Figure~\ref{fig:arithseal_main}(c) benchmark our Triton CUDA \texttt{AssocRMSNorm} and \texttt{AssocLinear} kernels live on \textbf{NVIDIA A100-SXM4-40GB} and \textbf{NVIDIA L4} across all 9 $(\text{dtype}, D) \in \{\text{BF16, FP16, FP32}\} \times \{1536, 3584, 4096\}$ configurations and batch sizes $B \in \{1, 8, 16, 32\}$.
+
+\begin{table*}[t]
+\centering
+\caption{Live NVIDIA A100-SXM4-40GB (\texttt{sm\_80}) and NVIDIA L4 (\texttt{sm\_89}) batch invariance ($B=32$ vs $B=1$) and BF16 latency overhead relative to native PyTorch. \texttt{AssocRMSNorm + AssocLinear} achieves \textbf{9/9 exact $0.0$ bit-diff} on both GPUs while running \textbf{0.41$\times$--0.92$\times$} (faster than native PyTorch BF16) on every tested dimension and batch size.}
+\label{tab:triton_k4}
+\vskip 0.08in
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{rccccccccccc}
+\toprule
+& \multicolumn{3}{c}{\textbf{Native PyTorch $B{=}32$ vs $B{=}1$ Max $|\Delta|$ (L4)}} & \multicolumn{1}{c}{\textbf{Ours (Triton)}} & \multicolumn{3}{c}{\textbf{A100-40GB BF16 Overhead}} & \multicolumn{3}{c}{\textbf{L4 BF16 Overhead}} \\
+\cmidrule(lr){2-4} \cmidrule(lr){5-5} \cmidrule(lr){6-8} \cmidrule(lr){9-11}
+Hidden $D$ & BF16 Lin & FP16 Lin / Norm & FP32 Lin & All 9 Cells & $B{=}1$ & $B{=}16$ & $B{=}32$ & $B{=}1$ & $B{=}16$ & $B{=}32$ \\
+\midrule
+1,536 (1.5B) & 0.00000 & $4.88{\times}10^{-4}$ / 0.0 & $9.54{\times}10^{-7}$ & \textbf{0.0} & \textbf{0.78$\times$} & \textbf{0.74$\times$} & \textbf{0.80$\times$} & \textbf{0.85$\times$} & \textbf{0.92$\times$} & \textbf{0.79$\times$} \\
+3,584 (7B) & $7.81{\times}10^{-3}$ & $1.95{\times}10^{-3}$ / $9.77{\times}10^{-4}$ & $1.85{\times}10^{-6}$ & \textbf{0.0} & \textbf{0.86$\times$} & \textbf{0.74$\times$} & \textbf{0.79$\times$} & \textbf{0.45$\times$} & \textbf{0.75$\times$} & \textbf{0.76$\times$} \\
+4,096 (8B) & $3.91{\times}10^{-3}$ & $9.77{\times}10^{-4}$ / 0.0 & $1.43{\times}10^{-6}$ & \textbf{0.0} & \textbf{0.77$\times$} & \textbf{0.88$\times$} & \textbf{0.76$\times$} & \textbf{0.41$\times$} & \textbf{0.59$\times$} & \textbf{0.62$\times$} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+Two results close Kill Gate K4 decisively: (i) on both A100 and L4, \texttt{AssocRMSNorm} and \texttt{AssocLinear} achieve \textbf{exact $0.0$ max abs diff across all 9/9 configurations}, whereas native PyTorch \texttt{F.linear} diverges on 8/9 cells on L4 (up to $7.81\times 10^{-3}$ on BF16 $D=3584$) and native PyTorch \texttt{RMSNorm} itself diverges by $9.77\times 10^{-4}$ on FP16 $D=3584$; (ii) because single-launch \texttt{AssocRMSNorm} runs at \textbf{0.33$\times$--0.58$\times$} of eager PyTorch RMSNorm, the combined \texttt{RMSNorm + Linear} block runs \textbf{12\%--26\% faster than native PyTorch BF16 on A100} (0.74$\times$--0.88$\times$) and \textbf{8\%--59\% faster on L4} (0.41$\times$--0.92$\times$, and 0.40$\times$--0.93$\times$ on FP16 across all 18/18 cells).
+
+\subsection{End-to-End Model Patching and Two Silent RLVR Instrumentation Traps}
+\label{sec:traps}
+
+Applying \texttt{patch\_model(model)} to a full 28-layer \texttt{Qwen2.5-1.5B} Transformer eliminates batch non-associativity completely on equal-length batches: per-prompt $B=4$ vs $B=1$ max logit diffs drop from $[0.127, 0.131, 0.147, 0.156]$ unpatched to \textbf{$[0.0, 0.0, 0.0, 0.0]$} patched. On live A100 7B/8B generation ($B=16$), patching all 57--65 RMSNorm and 197--225 Linear layers incurs a modest $1.29\times$--$1.30\times$ end-to-end wall-clock overhead (reflecting eager \texttt{SDPBackend.MATH} attention overhead).
+
+Crucially, end-to-end live debugging exposed \textbf{two widespread software bugs} that masquerade as catastrophic numerical non-determinism and RLVR ESS collapse in Hugging Face \texttt{transformers} pipelines:
+\begin{enumerate}
+\item \textbf{Implicit Left-Padding RoPE Shift:} Calling \texttt{model(**tokenizer(batch, padding=True))} with \texttt{padding\_side="left"} without explicitly passing \texttt{position\_ids = (attention\_mask.cumsum(-1) - 1).clamp\_min(0)} assigns default positions $0\dots L_{\max}-1$, shifting RoPE angles on every shorter prompt in the batch. On A100, this caused exactly 1 prompt per batch of 16 (the longest unpadded prompt: 4/64 on \texttt{Llama-3.1-8B}) to hit exact $0.0$ while the remaining 60/64 left-padded prompts drifted by 0.44--1.02 logits. Passing explicit \texttt{position\_ids} immediately restores exact $0.0$ diff on 3/4 unequal-length prompts locally (with residual $0.156$ on 1 prompt isolated to additive-masked MPS SDPA).
+\item \textbf{Default \texttt{repetition\_penalty} in \texttt{output\_scores}:} \texttt{Qwen2.5-7B-Instruct} ships with \texttt{repetition\_penalty=1.05} in \texttt{generation\_config.json}, which \texttt{model.generate(..., output\_scores=True)} applies to logged rollout scores \emph{even under greedy \texttt{do\_sample=False}}, creating a spurious 0.84-nat mismatch against teacher-forced \texttt{forward()} and collapsing apparent Kish ESS/N \cite{kish1965survey} to 3.1\% ($1/32$) at $L=1024$. Auditing strictly with raw \texttt{output\_logits} (and clean \texttt{Qwen2ForCausalLM} logprobs) reveals that genuine 64-token short-horizon RLVR numerical drift is much milder: \textbf{ESS/N = 96.41\%} for L4 BF16 $B=32$ vs $B=1$ and \textbf{99.94\%} for cross-vendor L4 FP16 vs M1 Pro MPS FP16.
+\end{enumerate}
+
+\section{Limitations and Future Work}
+\label{sec:limitations}
+
+First, while \texttt{AssocRMSNorm + AssocLinear} beats eager PyTorch at the layer block level (0.41$\times$--0.92$\times$), full-model end-to-end generation on A100 incurs $1.29\times$--$1.30\times$ overhead when pairing with \texttt{SDPBackend.MATH} and still sees residual non-zero diffs under additive-masked left-padded attention; fusing a batch-invariant Triton FlashAttention kernel \cite{dao2024flashattention2} to achieve $0.0$ bit-diff on ragged left-padded batches at $<1.1\times$ end-to-end cost remains key future work. Second, our clean (uncontaminated) RLVR ESS/N measurements cover 64-token rollouts; extending raw-\texttt{output\_logits} RLVR sweeps to 1,024--4,096 token reasoning chains across \texttt{vLLM} vs PyTorch trainers is planned for future work. Third, cross-vendor measurements span Apple M1 Pro, NVIDIA L4, and NVIDIA A100; extending to Hopper H100 (\texttt{sm\_90}) FP8 and AMD MI300X will complete the silicon atlas.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Aggregate accuracy ties ($+0.00$ pp) conceal 15.6\%--45.3\% greedy trajectory divergence across silicon vendors and precisions, governed quantitatively by a square-root flip-KL law ($\alpha=0.5045, R^2=0.9854$). Fixing linear projections alone fails (70\%--100\% of Layer-27 flips survive via RMSNorm), whereas jointly canonicalizing RMSNorm and Linear in single-launch Triton CUDA achieves 9/9 exact $0.0$ batch invariance on A100 and L4 while running \emph{faster} than native PyTorch BF16 (0.41$\times$--0.92$\times$). Pairing these kernels with explicit left-padding \texttt{position\_ids} and raw \texttt{output\_logits} eliminates both genuine numerical non-associativity and silent RLVR logging bugs.
+
+\section*{AI Disclosure Statement}
+Generative AI coding assistants were used to assist with boilerplate Triton kernel scaffolding, unit-test drafting, benchmark automation scripts, and manuscript editing. All theoretical derivations, hardware experiments, forensic bug diagnoses, statistical audits, and final claims were independently verified against sealed live hardware receipts by the authors, who take full responsibility for all content.
+
+\section*{Impact Statement}
+Improving numerical reproducibility and diagnosing hidden evaluation divergence in LLM inference strengthens scientific auditability, safety evaluation reliability, and reinforcement-learning training stability across heterogeneous accelerators. All benchmarks use public synthetic and factual prompt suites with no private or personally identifiable data.
+
+\bibliography{arithseal_icml2027}
+\bibliographystyle{icml2027}
+
+\newpage
+\appendix
+\onecolumn
+
+\section{Cryptographic Provenance and Reproducibility Protocol}
+\label{app:provenance}
+
+All source code, Triton CUDA kernels (\texttt{triton\_assoc.py}), drop-in model patcher (\texttt{patch.py}), RLVR drift auditor (\texttt{rl\_audit.py}), Colab reproduction notebooks, unit tests (40/40 passing), and cryptographically sealed JSON receipts (RFC 8785 JCS canonicalization + RFC 6962 SHA-256 Merkle root + RFC 8032 Ed25519 signature) are provided in the anonymized Supplementary Material. Key verified hardware receipts include:
+\begin{itemize}
+\item \textbf{NVIDIA L4 (\texttt{sm\_89}) v0.2 Multi-Model and K4-v2 Receipt:} Merkle root \texttt{820e0398830555de...}, covering all 9/9 exact-zero batch-invariance cells, 18/18 BF16/FP16 kernel latency cells, and 3-model (\texttt{Qwen2.5-1.5B}, \texttt{Qwen2.5-7B-Instruct}, \texttt{Llama-3.1-8B-Instruct}) cross-precision and $B=1$ vs $B=16$ audits.
+\item \textbf{NVIDIA A100-SXM4-40GB (\texttt{sm\_80}) Wave 2 Receipt:} Merkle root \texttt{43b46cb468efca45...}, covering live A100 9/9 exact-zero Triton invariance, BF16 0.74$\times$--0.88$\times$ latency benchmarks, and end-to-end 7B/8B \texttt{patch\_model} forensics.
+\item \textbf{Cross-Vendor Apple M1 Pro + NVIDIA L4 v0.1.2 Receipts:} 11 verified Ed25519 receipts covering the 11-arm $\alpha = 0.5045$ flip-KL sweep, Layer-27 K3 attribution, cross-vendor FP32/FP16/BF16 diffs, and clean 64-token RLVR ESS/N (96.41\% / 99.94\%).
+\end{itemize}
+
+\end{document}

@@ -150,7 +150,12 @@ def verify_model_batch_invariance(
 
         for s in range(0, len(prompts), batch_size):
             enc_b = tokenizer(prompts[s : s + batch_size], return_tensors="pt", padding=True).to(device)
-            logits_bb_list.append(model(**enc_b).logits[:, -1, :].float().cpu())
+            # Explicit position_ids prevents left-padding RoPE shift on shorter batch prompts!
+            if "attention_mask" in enc_b:
+                pos_b = (enc_b["attention_mask"].long().cumsum(-1) - 1).clamp_min(0)
+                logits_bb_list.append(model(**enc_b, position_ids=pos_b).logits[:, -1, :].float().cpu())
+            else:
+                logits_bb_list.append(model(**enc_b).logits[:, -1, :].float().cpu())
 
     z1 = torch.cat(logits_b1_list, dim=0)
     zb = torch.cat(logits_bb_list, dim=0)
